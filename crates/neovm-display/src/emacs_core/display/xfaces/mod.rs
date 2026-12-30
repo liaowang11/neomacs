@@ -168,6 +168,32 @@ pub fn init_frame_lisp_faces(frame: &mut crate::window::Frame) {
     }
 }
 
+/// Give a new graphical frame's `default` face the colors in its parameters.
+///
+/// [`init_frame_lisp_faces`] runs before the frame has any, and fills in the
+/// colors that were last set on some other frame. GNU `realize_default_face`
+/// (`src/xfaces.c:6067-6096`) takes them from the frame's own parameters, so a
+/// theme that later sets the `default` face of this frame makes a change, and
+/// `background-color` and `background-mode` follow it.
+pub(crate) fn seed_default_face_colors_from_parameters(frame: &crate::window::Frame) {
+    let Some(vector) =
+        lookup_frame_face_hash_entry(frame.face_hash_table(), Value::symbol("default"))
+    else {
+        return;
+    };
+    for (attr, parameter) in [
+        (LFaceAttr::Foreground, FrameParam::ForegroundColor),
+        (LFaceAttr::Background, FrameParam::BackgroundColor),
+    ] {
+        if let Some(color) = frame
+            .known_parameter(parameter)
+            .filter(|color| color.is_string())
+        {
+            set_lisp_face_vector_attr(vector, attr, color);
+        }
+    }
+}
+
 /// Stamp every defined face's numeric id onto its `face` symbol property, the
 /// store that `face-id` / `(get FACE 'face)` read (faces.el `face-id`).
 ///

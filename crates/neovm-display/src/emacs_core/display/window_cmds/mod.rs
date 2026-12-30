@@ -10790,6 +10790,7 @@ fn x_create_frame_impl_prepared(
             }
             frame.set_parameter_key(FrameParamKey::from_symbol_id(key), value);
         }
+        super::xfaces::seed_default_face_colors_from_parameters(frame);
         frame.set_known_parameter(FrameParam::ParentFrame, parent_frame_value);
         frame.set_parameter(
             Value::symbol("minibuffer"),

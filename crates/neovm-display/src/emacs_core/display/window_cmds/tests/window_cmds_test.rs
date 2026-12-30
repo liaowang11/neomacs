@@ -5237,6 +5237,64 @@ fn x_create_frame_gives_a_later_window_its_columns_and_position() {
     );
 }
 
+/// `x-create-frame-with-faces` sets a theme's `default` colors on each new frame.
+/// GNU starts that frame's `default` from its own white and black parameters
+/// (`src/xfaces.c:6067-6096`), so this is a change and is written back to the
+/// parameters (`src/xfaces.c:3796-3800`), although the first frame already has
+/// the same colors.
+#[test]
+fn default_face_colors_reach_the_parameters_of_a_later_window() {
+    crate::test_utils::init_test_tracing();
+    let mut ev = Context::new(crate::test_utils::unit_runtime());
+    let scratch = ev.edit.buffers.create_buffer("*scratch*");
+    let first = ev
+        .frame_manager_mut()
+        .create_frame("first", 960, 640, scratch);
+    ev.frame_manager_mut()
+        .get_mut(first)
+        .expect("first frame")
+        .install_backend_less_gui_kind(WindowSystemKind::X);
+    ev.set_display_host(Box::new(RecordingDisplayHost::new()));
+
+    let color = |ev: &Context, id, parameter| {
+        ev.frame_manager()
+            .get(id)
+            .and_then(|frame| frame.known_parameter(parameter))
+            .and_then(|color| color.as_utf8_str().map(str::to_owned))
+    };
+    let set_dark = |ev: &mut Context, id: crate::window::FrameId| {
+        for (attribute, value) in [("foreground", "white"), ("background", "black")] {
+            crate::emacs_core::xfaces::builtin_internal_set_lisp_face_attribute(
+                ev,
+                &[
+                    Value::symbol("default"),
+                    Value::keyword(attribute),
+                    Value::string(value),
+                    Value::make_frame(id.0),
+                ],
+            )
+            .expect("set a default color");
+        }
+    };
+    set_dark(&mut ev, first);
+
+    let created = super::builtin_x_create_frame(&mut ev, &[Value::NIL]).expect("x-create-frame");
+    let later = crate::window::FrameId(created.as_frame_id().expect("frame"));
+    assert_eq!(
+        color(&ev, later, FrameParam::BackgroundColor).as_deref(),
+        Some("white")
+    );
+    set_dark(&mut ev, later);
+    assert_eq!(
+        color(&ev, later, FrameParam::ForegroundColor).as_deref(),
+        Some("white")
+    );
+    assert_eq!(
+        color(&ev, later, FrameParam::BackgroundColor).as_deref(),
+        Some("black")
+    );
+}
+
 /// GNU `gui_figure_window_size` (`src/frame.c`): a new frame's negative
 /// `left` counts from the right edge, and an edge that is not given is zero.
 #[test]
