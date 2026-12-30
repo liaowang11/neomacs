@@ -438,12 +438,14 @@ struct CachedNonDrawingOutcome {
 struct CachedGlyphKey {
     glyph: GlyphIdentity,
     mode: GlyphRenderMode,
+    ink: InkLuminance,
 }
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 struct CachedComposedGlyphKey {
     glyph: ComposedGlyphIdentity,
     mode: GlyphRenderMode,
+    ink: InkLuminance,
 }
 
 /// Result of rasterizing a glyph or text sequence.
@@ -1859,6 +1861,7 @@ impl WgpuGlyphAtlas {
         explicit_variations: &[neomacs_display_protocol::font::FontVariationCoord],
         synthesis: FontSynthesis,
         #[cfg(target_os = "linux")] policy: OutlinePolicy,
+        #[cfg(target_os = "macos")] ink: InkLuminance,
     ) -> Option<RasterGlyphImage> {
         let render_mode = self.render_mode(enable_subpixel);
         let font = self
@@ -1894,12 +1897,13 @@ impl WgpuGlyphAtlas {
         #[cfg(target_os = "macos")]
         if render_mode == GlyphRenderMode::Alpha
             && let Some(info) = self.font_system.db().face(cache_key.font_id)
-            && let Some(image) = self.native_rasterizer.rasterize(
+            && let Some(image) = self.native_rasterizer.rasterize_ink(
                 &font,
                 info,
                 cache_key,
                 explicit_variations,
                 synthesis,
+                ink,
             )
         {
             return Some(image);
@@ -2039,6 +2043,8 @@ impl WgpuGlyphAtlas {
         let synthesis = self.outline_synthesis(resolved);
         #[cfg(target_os = "linux")]
         let policy = self.outline_policy(resolved);
+        #[cfg(target_os = "macos")]
+        let ink = InkLuminance::of_face(face);
         match color {
             Ok(Some(image)) => Ok(image),
             Ok(None) => self
@@ -2049,6 +2055,8 @@ impl WgpuGlyphAtlas {
                     synthesis,
                     #[cfg(target_os = "linux")]
                     policy,
+                    #[cfg(target_os = "macos")]
+                    ink,
                 )
                 .ok_or(GlyphAtlasError::RasterizeFailed),
             Err(error) => {
@@ -2059,6 +2067,8 @@ impl WgpuGlyphAtlas {
                     synthesis,
                     #[cfg(target_os = "linux")]
                     policy,
+                    #[cfg(target_os = "macos")]
+                    ink,
                 );
                 match fallback {
                     Some(image) if image.has_ink() == Ok(true) => Ok(image),
@@ -3629,6 +3639,7 @@ impl WgpuGlyphAtlas {
         Ok(CachedGlyphKey {
             glyph,
             mode: self.render_mode_from_request(subpixel),
+            ink: InkLuminance::of_face(face),
         })
     }
 
@@ -3974,6 +3985,7 @@ impl WgpuGlyphAtlas {
         let cache_key = CachedComposedGlyphKey {
             glyph: key.identity(),
             mode: self.render_mode_from_request(subpixel),
+            ink: InkLuminance::of_face(face),
         };
 
         if let Some(cached) = self.atlas_composed_cache.get_mut(&cache_key) {

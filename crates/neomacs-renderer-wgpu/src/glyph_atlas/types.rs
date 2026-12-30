@@ -7,10 +7,56 @@
 //! No behavior change — these types are introduced alongside the existing
 //! per-glyph texture path and will be wired in during later steps.
 
+use neomacs_display_protocol::face::Face;
 use neomacs_display_protocol::font::GlyphSampling;
 use std::fmt;
 use std::marker::PhantomData;
 use std::num::NonZeroU32;
+
+// ---------------------------------------------------------------------------
+// Ink luminance
+// ---------------------------------------------------------------------------
+
+/// The luminance of a text color, as far as the platform's masks depend on it.
+///
+/// Core Graphics font smoothing thickens strokes in steps, by the relative
+/// luminance of the ink rounded to the nearest quarter. A mask made for black
+/// text is thus thinner than the one GNU's macfont draws for light text, and
+/// each step needs its own atlas entry. Other platforms rasterize coverage
+/// without looking at the color, and always use the one default step.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(super) struct InkLuminance(u8);
+
+impl InkLuminance {
+    #[cfg(target_os = "macos")]
+    const STEPS: f32 = 4.0;
+
+    /// The step of the text a face draws. Text without a face counts as black.
+    pub(super) fn of_face(face: Option<&Face>) -> Self {
+        #[cfg(target_os = "macos")]
+        if let Some(face) = face {
+            return Self::of_color(face.foreground);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = face;
+        Self::default()
+    }
+
+    /// Face colors are linear, so the Rec. 709 weights apply directly.
+    #[cfg(target_os = "macos")]
+    pub(super) fn of_color(color: neomacs_display_protocol::Color) -> Self {
+        let luminance = 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b;
+        Self((luminance.clamp(0.0, 1.0) * Self::STEPS).round() as u8)
+    }
+
+    /// An sRGB gray in the middle of this step.
+    #[cfg(target_os = "macos")]
+    pub(super) fn gray(self) -> u8 {
+        neomacs_display_protocol::Color::linear_component_to_srgb_u8(
+            f32::from(self.0) / Self::STEPS,
+        )
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Material marker types

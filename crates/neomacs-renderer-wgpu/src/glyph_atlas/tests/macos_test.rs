@@ -470,53 +470,80 @@ fn macos_native_visual_probe() {
     );
 }
 
-/// GNU draws ordinary text as dark glyphs on a light background with the
-/// window context's default font smoothing. Core Graphics font smoothing is
-/// contrast-dependent: extracting coverage from white-on-black inflates it by
-/// roughly 20% at 1x and made Neomacs heavier than GNU. The production polarity
-/// must stay dark-on-light; the inverse is rendered as a control.
-#[test]
-fn macos_native_masks_use_dark_on_light_smoothing() {
+/// Total coverage of a sample of Monaco text drawn in `foreground` (sRGB).
+fn sample_coverage(size: f32, foreground: [u8; 3]) -> u64 {
     let (font, name) = monaco();
     let mut native = NativeRasterizer::default();
-    let text = "The quick brown fox jumps over the lazy dog.\n\
-                (defun hello (x) \"doc\" (+ x 1)) ;; {}[]<>|&*\n\
-                iIl1| oO0 rn m ,.;:'\"`~!@#$%^\n\
-                Monaco 16: t H m i 0123456789 gyp\n";
-    for size in [16.0f32, 32.0] {
-        let mut default_ink = 0u64;
-        let mut light_on_dark_ink = 0u64;
-        for ch in text.chars().filter(|ch| *ch != '\n') {
-            let request = key(&font, ch, size);
-            default_ink += native
-                .rasterize(&font, &name, request, &[], FontSynthesis::None)
-                .expect("Monaco covers the comparison text")
-                .data
-                .iter()
-                .map(|&coverage| u64::from(coverage))
-                .sum::<u64>();
-            light_on_dark_ink += native
-                .rasterize_with_polarity(
+    let [r, g, b] = foreground;
+    let ink = InkLuminance::of_color(
+        neomacs_display_protocol::Color::from_u8(r, g, b, 255).srgb_to_linear(),
+    );
+    "The quick brown fox (defun hello (x) \"doc\" (+ x 1)) ;; {}[]<>|&* iIl1| oO0"
+        .chars()
+        .map(|ch| {
+            native
+                .rasterize_ink(
                     &font,
                     &name,
-                    request,
+                    key(&font, ch, size),
                     &[],
                     FontSynthesis::None,
-                    MaskPolarity::LightOnDark,
+                    ink,
                 )
-                .expect("Monaco covers the comparison text")
+                .expect("Monaco covers the sample")
                 .data
                 .iter()
                 .map(|&coverage| u64::from(coverage))
-                .sum::<u64>();
-        }
+                .sum::<u64>()
+        })
+        .sum()
+}
+
+/// GNU macfont draws text in its own color, and Core Graphics font smoothing
+/// thickens strokes by that color's luminance. A mask made for black text is
+/// too thin for a dark theme, and one made for white text too heavy for a
+/// light theme.
+#[test]
+fn macos_native_masks_follow_the_luminance_of_the_text() {
+    for size in [15.0f32, 30.0] {
+        let black = sample_coverage(size, [0, 0, 0]);
+        let dark = sample_coverage(size, [0x38, 0x3a, 0x42]);
+        let light = sample_coverage(size, [0xbb, 0xc2, 0xcf]);
+        assert_eq!(black, dark, "size {size}: dark text is drawn like black");
         assert!(
-            default_ink < light_on_dark_ink,
-            "size {size}: dark-on-light ink {default_ink} should stay below the \
-             light-on-dark control {light_on_dark_ink}; the contrast-dependent \
-             smoothing gamma must not be inverted"
+            light * 100 > black * 107 && light * 100 < black * 120,
+            "size {size}: light text {light} should be about a tenth heavier than {black}"
         );
     }
+}
+
+/// The steps are Core Graphics' own: drawing with the representative gray of
+/// a step gives the coverage of every color that rounds to it.
+#[test]
+fn macos_ink_luminance_steps_are_where_core_graphics_puts_them() {
+    let step = |r, g, b| {
+        InkLuminance::of_color(
+            neomacs_display_protocol::Color::from_u8(r, g, b, 255).srgb_to_linear(),
+        )
+    };
+    // First 8-bit gray, and pure channel, at which Core Graphics steps up.
+    for (below, above) in [
+        ([99, 99, 99], [100, 100, 100]),
+        ([164, 164, 164], [165, 165, 165]),
+        ([207, 207, 207], [208, 208, 208]),
+        ([240, 240, 240], [241, 241, 241]),
+        ([201, 0, 0], [202, 0, 0]),
+        ([0, 191, 0], [0, 192, 0]),
+        ([170, 170, 0], [171, 171, 0]),
+        ([0, 183, 183], [0, 184, 184]),
+        ([176, 0, 176], [177, 0, 177]),
+    ] {
+        let [r, g, b] = below;
+        let lower = step(r, g, b);
+        let [r, g, b] = above;
+        assert_ne!(lower, step(r, g, b), "{below:?} and {above:?}");
+    }
+    assert_eq!(step(0, 0, 0), step(0, 0, 255), "blue never thickens");
 }
 
 #[test]

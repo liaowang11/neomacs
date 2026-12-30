@@ -66,6 +66,7 @@ impl WgpuGlyphAtlas {
         let cache_key = CachedComposedGlyphKey {
             glyph: key.identity(),
             mode: self.render_mode_from_request(SubpixelRequest::Disabled),
+            ink: InkLuminance::of_face(None),
         };
         if let Some(cached) = self.atlas_composed_cache.get_mut(&cache_key) {
             cached.last_accessed = self.generation;

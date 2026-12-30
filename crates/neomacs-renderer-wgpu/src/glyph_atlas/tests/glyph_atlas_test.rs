@@ -1,5 +1,7 @@
 #[cfg(target_os = "linux")]
 use super::OutlinePolicy;
+#[cfg(target_os = "macos")]
+use super::types::InkLuminance;
 use super::{
     AnyAtlasEntry, ComposedGlyphKey, FontconfigSubpixelOrder, GlyphAtlasError, GlyphCoverageBlend,
     GlyphKey, GlyphPixelKind, RasterizeResult, SampledSubGlyph, SingleCharGlyph, SubGlyph,
@@ -664,6 +666,8 @@ fn macos_atlas_uses_native_monaco_masks() {
                 FontSynthesis::None,
                 #[cfg(target_os = "linux")]
                 OutlinePolicy::Unresolved,
+                #[cfg(target_os = "macos")]
+                InkLuminance::default(),
             )
             .unwrap();
         assert_eq!(actual.content, super::RasterContent::Mask);
@@ -690,6 +694,8 @@ fn macos_atlas_uses_native_monaco_masks() {
                 FontSynthesis::None,
                 #[cfg(target_os = "linux")]
                 OutlinePolicy::Unresolved,
+                #[cfg(target_os = "macos")]
+                InkLuminance::default(),
             )
             .expect("fake italic renders natively through CoreText/CoreGraphics");
         assert!(slanted.data.iter().any(|&p| p > 0));
@@ -1144,7 +1150,9 @@ fn renderer_replays_named_instance_weight_on_the_exact_raw_face() {
                 &[],
                 FontSynthesis::None,
                 #[cfg(target_os = "linux")]
-                OutlinePolicy::Unresolved
+                OutlinePolicy::Unresolved,
+                #[cfg(target_os = "macos")]
+                InkLuminance::default(),
             )
             .is_some()
     );
@@ -1331,7 +1339,9 @@ fn renderer_replays_a_native_memory_asset_in_its_own_font_system() {
                 &[],
                 FontSynthesis::None,
                 #[cfg(target_os = "linux")]
-                OutlinePolicy::Unresolved
+                OutlinePolicy::Unresolved,
+                #[cfg(target_os = "macos")]
+                InkLuminance::default(),
             )
             .is_some()
     );
@@ -1610,6 +1620,8 @@ fn colrv1_memory_asset_paints_through_the_color_stage() {
         FontSynthesis::None,
         #[cfg(target_os = "linux")]
         OutlinePolicy::Unresolved,
+        #[cfg(target_os = "macos")]
+        InkLuminance::default(),
     );
     assert!(
         swash_only
@@ -1696,10 +1708,56 @@ fn colrv1_file_face_paints_through_a_derived_asset() {
     assert_eq!(image.content, super::RasterContent::Color);
 }
 
+/// Core Graphics thickens the strokes of light text, so a letter needs one mask
+/// per `InkLuminance` on macOS. Colors of the same luminance share it.
+#[cfg(target_os = "macos")]
+#[test]
+fn masks_are_cached_per_ink_luminance() {
+    let Some((device, queue, mut atlas)) = try_test_device_and_atlas() else {
+        return;
+    };
+    atlas.set_current_frame_fonts(
+        neomacs_display_protocol::FrameGlyphBuffer::default().font_bindings(),
+    );
+    let key = GlyphKey {
+        charcode: u32::from('m'),
+        face_id: FaceId::new(12),
+        font_size_bits: 30.0f32.to_bits(),
+        font_identity: 0,
+        x_bin: SubpixelBin::Zero,
+        y_bin: SubpixelBin::Zero,
+    };
+    let mut masks_after = |rgb: u32| {
+        let mut face = Face::new(FaceId::new(12));
+        face.font_family = std::sync::Arc::from("Monaco");
+        face.font_size = 30.0;
+        face.foreground = neomacs_display_protocol::Color::from_pixel(0xff00_0000 | rgb);
+        atlas
+            .get_or_create_atlas(
+                &device,
+                &queue,
+                &key,
+                Some(&face),
+                SubpixelRequest::Disabled,
+            )
+            .expect("Monaco covers m");
+        atlas.atlas_cache.len()
+    };
+    assert_eq!(masks_after(0x000000), 1);
+    assert_eq!(masks_after(0x383a42), 1, "dark gray is drawn like black");
+    assert_eq!(masks_after(0xbbc2cf), 2, "light text needs a heavier mask");
+    assert_eq!(
+        masks_after(0x98be65),
+        2,
+        "this green is as light as the gray"
+    );
+}
+
 /// A color face's paint graph may resolve palette index 0xFFFF to the text
 /// foreground, and the resulting color raster is drawn untinted, so two faces
 /// that differ only in colour must not share one cached raster.  Mask glyphs
-/// are unaffected: their colour is applied when the mask is drawn.
+/// get their colour when the mask is drawn, and are shared by every colour of
+/// the same `InkLuminance`.
 #[test]
 fn color_rasters_are_not_shared_across_foregrounds() {
     let Some((device, queue, mut atlas)) = try_test_device_and_atlas() else {
@@ -2019,6 +2077,8 @@ fn macos_synthetic_styles_render_through_core_graphics() {
             FontSynthesis::None,
             #[cfg(target_os = "linux")]
             OutlinePolicy::Unresolved,
+            #[cfg(target_os = "macos")]
+            InkLuminance::default(),
         )
         .expect("upright glyph");
     let bold = atlas
@@ -2029,6 +2089,8 @@ fn macos_synthetic_styles_render_through_core_graphics() {
             FontSynthesis::Bold,
             #[cfg(target_os = "linux")]
             OutlinePolicy::Unresolved,
+            #[cfg(target_os = "macos")]
+            InkLuminance::default(),
         )
         .expect("synthetic bold glyph");
     let italic = atlas
@@ -2039,6 +2101,8 @@ fn macos_synthetic_styles_render_through_core_graphics() {
             FontSynthesis::Italic,
             #[cfg(target_os = "linux")]
             OutlinePolicy::Unresolved,
+            #[cfg(target_os = "macos")]
+            InkLuminance::default(),
         )
         .expect("synthetic italic glyph");
     let mut reference = super::macos::NativeRasterizer::default();

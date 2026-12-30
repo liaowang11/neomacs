@@ -4,14 +4,14 @@
 //! outline coverage is not a substitute for that drawing policy.
 //!
 //! GNU macfont draws on screen with Core Graphics font smoothing enabled by
-//! the window context and with the usual dark-on-light contrast. Font
-//! smoothing's gamma is contrast-dependent: extracting coverage from white
-//! glyphs on black inflated it by about 20% at 1x, which made Neomacs heavier
-//! than GNU. Masks are therefore rasterized as dark glyphs on white and
-//! inverted.
+//! the window context, in the color of the text. Smoothing thickens strokes
+//! by the luminance of that color, whatever the background is: white text
+//! covers about 20% more than black text at 1x. Each mask is therefore
+//! rasterized with ink of the text's own luminance; see `InkLuminance`.
 //! Keep the native objects on the atlas owner and upload ordinary grayscale
 //! masks, so WGPU composition and layout advances remain shared.
 
+use super::types::InkLuminance;
 use super::variations::{
     ResolvedAxisCoord, WeightFallback, extract_swash_variation_axes, resolve_variation_coords,
 };
@@ -173,6 +173,8 @@ impl NativeRasterizer {
         self.backing.clear();
     }
 
+    /// Rasterize black text.
+    #[cfg(test)]
     pub(super) fn rasterize(
         &mut self,
         source: &Arc<Font>,
@@ -181,27 +183,24 @@ impl NativeRasterizer {
         explicit_variations: &[FontVariationCoord],
         synthesis: FontSynthesis,
     ) -> Option<RasterGlyphImage> {
-        self.rasterize_with_polarity(
+        self.rasterize_ink(
             source,
             info,
             key,
             explicit_variations,
             synthesis,
-            MaskPolarity::DarkOnLight,
+            InkLuminance::default(),
         )
     }
 
-    /// Rasterize with an explicit mask polarity. Production uses the
-    /// dark-on-light polarity of ordinary macOS text; tests render the
-    /// light-on-dark control to keep the contrast choice honest.
-    fn rasterize_with_polarity(
+    pub(super) fn rasterize_ink(
         &mut self,
         source: &Arc<Font>,
         info: &fontdb::FaceInfo,
         key: CacheKey,
         explicit_variations: &[FontVariationCoord],
         synthesis: FontSynthesis,
-        polarity: MaskPolarity,
+        ink: InkLuminance,
     ) -> Option<RasterGlyphImage> {
         let face = source.as_swash();
         // Pixel fonts and embedded bitmap/color artwork tables keep their
@@ -250,23 +249,8 @@ impl NativeRasterizer {
             .fonts
             .entry(font_key)
             .or_insert_with_key(|entry_key| instantiate_ct_font(base, size, &entry_key.variations));
-        rasterize(font, key, plan, polarity, self.antialias)
+        rasterize(font, key, plan, ink, self.antialias)
     }
-}
-
-/// Contrast direction used when extracting a smoothing-aware coverage mask.
-///
-/// Core Graphics font smoothing applies a contrast-dependent gamma, so the
-/// same glyph produces different coverage on black and on white. The atlas
-/// stores one polarity-independent mask, so it must use the polarity of the
-/// text it replaces: dark glyphs on the default light background.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MaskPolarity {
-    /// Dark glyphs on a light background, the default macOS text contrast.
-    DarkOnLight,
-    /// Light glyphs on a dark background, kept as the test control.
-    #[cfg_attr(not(test), allow(dead_code))]
-    LightOnDark,
 }
 
 fn backing_hash(bytes: &[u8]) -> u64 {
@@ -465,7 +449,7 @@ fn rasterize(
     font: &CTFont,
     key: CacheKey,
     plan: GlyphSynthesisPlan,
-    polarity: MaskPolarity,
+    ink: InkLuminance,
     antialias: TextAntialias,
 ) -> Option<RasterGlyphImage> {
     let mut glyph = key.glyph_id;
@@ -546,10 +530,11 @@ fn rasterize(
     if pixel_count > 4 * 1024 * 1024 {
         return None;
     }
-    // A filled background is required for Core Graphics font smoothing. The
-    // background matches the polarity being measured; see `MaskPolarity`.
-    let light_background = polarity == MaskPolarity::DarkOnLight;
-    let mut pixels = vec![if light_background { 255u8 } else { 0u8 }; pixel_count.checked_mul(4)?];
+    // A filled background is required for Core Graphics font smoothing. Its
+    // color does not change the coverage, so take the one further from the ink.
+    let ink_gray = ink.gray();
+    let background = if ink_gray < 128 { 255u8 } else { 0u8 };
+    let mut pixels = vec![background; pixel_count.checked_mul(4)?];
     let colorspace = CGColorSpace::new_device_rgb()?;
     // An opaque RGB bitmap is required for Core Graphics to apply any
     // smoothing at all; alpha-only contexts silently disable it.
@@ -573,7 +558,7 @@ fn rasterize(
     CGContext::set_allows_font_subpixel_positioning(Some(&context), true);
     CGContext::set_should_subpixel_position_fonts(Some(&context), true);
     CGContext::set_should_subpixel_quantize_fonts(Some(&context), false);
-    let ink_rgb = if light_background { 0.0 } else { 1.0 };
+    let ink_rgb = f64::from(ink_gray) / 255.0;
     CGContext::set_rgb_fill_color(Some(&context), ink_rgb, ink_rgb, ink_rgb, 1.0);
     if matches!(plan.bold, BoldSynthesis::Stroke) {
         CGContext::set_text_drawing_mode(Some(&context), CGTextDrawingMode::FillStroke);
@@ -616,12 +601,10 @@ fn rasterize(
     let data: Vec<u8> = pixels
         .chunks_exact(4)
         .map(|p| {
-            let luminance = ((u16::from(p[0]) + u16::from(p[1]) + u16::from(p[2]) + 1) / 3) as u8;
-            if light_background {
-                255 - luminance
-            } else {
-                luminance
-            }
+            let gray = ((u16::from(p[0]) + u16::from(p[1]) + u16::from(p[2]) + 1) / 3) as u8;
+            let range = u16::from(ink_gray.abs_diff(background));
+            let covered = u16::from(gray.abs_diff(background)).min(range);
+            ((covered * 255 + range / 2) / range) as u8
         })
         .collect();
     // Published bitmap bounds are also used as ink bounds by clipping and
