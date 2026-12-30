@@ -391,6 +391,19 @@ impl NativePixels {
         Self::raster(width, height, rgba)
     }
 
+    /// Paint a decoded one-bit PBM with the image's colors. The raster decoder
+    /// writes a set bit black and an unset bit white; GNU `pbm_load`
+    /// (`src/image.c`, `PBM_MONO`) stores the foreground and background there,
+    /// from `:foreground` and `:background` or else from the face.
+    fn paint_bitmap(&mut self, colors: ImageColorContext) {
+        let set = colors.foreground().rgba8();
+        let unset = colors.background_rgba8();
+        for pixel in self.rgba.chunks_exact_mut(4) {
+            pixel.copy_from_slice(if pixel[0] == 0 { &set } else { &unset });
+        }
+        self.mask = classify_alpha(&self.rgba);
+    }
+
     /// AppKit draws a HEIC image with its alpha channel, which GNU never
     /// reports as a mask.
     #[cfg(target_os = "macos")]
@@ -551,6 +564,12 @@ fn apply_mask_policy(
             ImageMaskKind::Clipping
         }
     }
+}
+
+/// Whether `data` is a PBM bitmap, plain (`P1`) or raw (`P4`). The gray and
+/// color formats of the same family carry colors of their own.
+fn is_monochrome_pbm(data: &[u8]) -> bool {
+    data.starts_with(b"P1") || data.starts_with(b"P4")
 }
 
 /// Preserve a decoder's mask representation before pixels lose its origin.
@@ -1676,9 +1695,15 @@ impl ImageCache {
                 .realize_bitmap(size, rotation, realization, mask_policy)
             }
             ImageSequenceResolution::MissingFrame | ImageSequenceResolution::Failed => None,
-            ImageSequenceResolution::NotAnimated => {
-                Self::decode_still_image(data, size, rotation, realization, mask_policy, sink)
-            }
+            ImageSequenceResolution::NotAnimated => Self::decode_still_image(
+                data,
+                size,
+                rotation,
+                colors,
+                realization,
+                mask_policy,
+                sink,
+            ),
         }
     }
 
@@ -1735,6 +1760,7 @@ impl ImageCache {
         data: EncodedBytes,
         size: ImageSizeSpec,
         rotation: ImageRotation,
+        colors: ImageColorContext,
         realization: ImageRealization,
         mask_policy: ImageMaskPolicy,
         sink: Option<&mut dyn FnMut(DecodedBand)>,
@@ -1748,7 +1774,12 @@ impl ImageCache {
         ) {
             BandedAttempt::Complete(pixels) => Some(pixels),
             BandedAttempt::NotBandable | BandedAttempt::Abandoned => {
-                Self::decode_whole(data)?.realize_bitmap(size, rotation, realization, mask_policy)
+                let bitmap = is_monochrome_pbm(&data);
+                let mut pixels = Self::decode_whole(data)?;
+                if bitmap {
+                    pixels.paint_bitmap(colors);
+                }
+                pixels.realize_bitmap(size, rotation, realization, mask_policy)
             }
         }
     }

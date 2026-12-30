@@ -23,6 +23,26 @@ fn toolbar_xbm_set_bits_use_foreground_and_unset_bits_are_transparent() {
 }
 
 #[test]
+fn toolbar_pbm_set_bits_use_foreground_and_unset_bits_are_transparent() {
+    for data in [&b"P1\n2 1\n1 0\n"[..], b"P1\n2 1\n10", b"P4\n2 1\n\x80"] {
+        assert_eq!(decode_toolbar_pixels(data), [255, 0, 0, 255, 0, 0, 0, 0]);
+    }
+}
+
+/// GNU `pbm_load` colors only the one-bit formats.
+#[test]
+fn toolbar_gray_and_color_pnm_keep_their_own_colors() {
+    assert_eq!(
+        decode_toolbar_pixels(b"P2\n2 1\n255\n0 255\n"),
+        [0, 0, 0, 255, 255, 255, 255, 255]
+    );
+    assert_eq!(
+        decode_toolbar_pixels(b"P3\n1 1\n255\n18 52 86\n"),
+        [0x12, 0x34, 0x56, 255]
+    );
+}
+
+#[test]
 fn toolbar_xpm_keeps_intrinsic_colors_and_transparency() {
     let data = br##"/* XPM */
 static char *icon[] = {
