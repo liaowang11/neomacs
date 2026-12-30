@@ -62,7 +62,7 @@ struct StyleTraits {
 impl StyleTraits {
     fn of(candidate: &core_text_calls::Candidate) -> Self {
         Self {
-            italic: candidate.slant == FontSlant::Italic,
+            italic: candidate.italic_trait,
             bold: candidate.bold_trait,
         }
     }

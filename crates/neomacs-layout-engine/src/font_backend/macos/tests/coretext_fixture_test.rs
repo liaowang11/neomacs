@@ -185,6 +185,7 @@ fn native_identity_prefilter_uses_the_stable_key_even_with_an_opaque_url() {
         spacing: 0,
         variation_coords: Vec::new(),
         bold_trait: false,
+        italic_trait: false,
     };
     // A URL is not proof that ttf-parser can open the container. Keep this
     // candidate's native fallback even when its diagnostic name differs.
@@ -826,5 +827,43 @@ fn coretext_orders_all_and_fallback_candidates_with_gnu_preferred_family() {
             Some(expected_family),
             "NativeFallback from Menlo for {script_name} must prefer {expected_family} over Menlo's fixed-pitch cascade"
         );
+    }
+}
+
+/// The slant traits CoreText reports for Iosevka Italic (0.0694), Menlo Italic
+/// (0.0611) and Iosevka Oblique (0.05), which GNU 31.1 lists as italic, italic
+/// and normal. All three carry `kCTFontTraitItalic`.
+#[test]
+fn slant_follows_gnus_scale_not_the_italic_trait() {
+    use super::core_text_calls::core_text_slant;
+    assert_eq!(core_text_slant(0.0), FontSlant::Normal);
+    assert_eq!(core_text_slant(0.05), FontSlant::Normal);
+    assert_eq!(core_text_slant(0.0611), FontSlant::Italic);
+    assert_eq!(core_text_slant(0.0694), FontSlant::Italic);
+    assert_eq!(core_text_slant(0.2), FontSlant::Oblique);
+    assert_eq!(core_text_slant(-0.04), FontSlant::Normal);
+    assert_eq!(core_text_slant(-0.09), FontSlant::ReverseItalic);
+    assert_eq!(core_text_slant(-1.0), FontSlant::ReverseOblique);
+}
+
+/// Iosevka's Expanded faces have a width trait of 0.2, which GNU 31.1 lists as
+/// `expanded`.
+#[test]
+fn width_follows_gnus_scale() {
+    use super::core_text_calls::core_text_width;
+    for (trait_value, width) in [
+        (-1.0, FontWidth::UltraCondensed),
+        (-0.4, FontWidth::UltraCondensed),
+        (-0.3, FontWidth::ExtraCondensed),
+        (-0.2, FontWidth::Condensed),
+        (-0.1, FontWidth::SemiCondensed),
+        (0.0, FontWidth::Normal),
+        (0.1, FontWidth::SemiExpanded),
+        (0.2, FontWidth::Expanded),
+        (0.3, FontWidth::ExtraExpanded),
+        (0.4, FontWidth::UltraExpanded),
+        (1.0, FontWidth::UltraExpanded),
+    ] {
+        assert_eq!(core_text_width(trait_value), width, "{trait_value}");
     }
 }

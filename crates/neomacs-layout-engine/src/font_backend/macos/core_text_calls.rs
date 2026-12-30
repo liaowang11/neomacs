@@ -20,8 +20,9 @@ use objc2_core_text::{
     CTFont, CTFontCollection, CTFontDescriptor, CTFontManagerCopyAvailableFontFamilyNames,
     CTFontManagerCreateFontDescriptorsFromURL, CTFontOrientation, CTFontSymbolicTraits,
     CTFontTableOptions, CTFontUIFontType, CTLine, CTRun, kCTFontAttributeName,
-    kCTFontNameAttribute, kCTFontURLAttribute, kCTFontVariationAxisIdentifierKey,
-    kCTFontWeightTrait, kCTFontWidthTrait, kCTLanguageAttributeName,
+    kCTFontNameAttribute, kCTFontSlantTrait, kCTFontURLAttribute,
+    kCTFontVariationAxisIdentifierKey, kCTFontWeightTrait, kCTFontWidthTrait,
+    kCTLanguageAttributeName,
 };
 use std::collections::{HashMap, VecDeque};
 use std::num::NonZeroU32;
@@ -41,6 +42,9 @@ pub(super) struct Candidate {
     /// CoreText's `kCTFontTraitBold` symbolic trait, which GNU's driver uses
     /// (with `kCTFontTraitItalic`) to decide which styles to synthesize.
     pub(super) bold_trait: bool,
+    /// CoreText's `kCTFontTraitItalic` symbolic trait, for the same decision.
+    /// It is not the face's slant: an oblique face carries it too.
+    pub(super) italic_trait: bool,
 }
 
 pub(super) fn available_family_names() -> Vec<String> {
@@ -699,6 +703,11 @@ fn candidate_from_font(font: CFRetained<CTFont>) -> Option<Candidate> {
         .and_then(|value| value.as_f64())
         .map(core_text_weight_to_css)
         .unwrap_or(400);
+    let slant = traits
+        .get(unsafe { kCTFontSlantTrait })
+        .and_then(|value| value.as_f64())
+        .map(core_text_slant)
+        .unwrap_or(FontSlant::Normal);
     let width = traits
         .get(unsafe { kCTFontWidthTrait })
         .and_then(|value| value.as_f64())
@@ -709,11 +718,7 @@ fn candidate_from_font(font: CFRetained<CTFont>) -> Option<Candidate> {
         postscript_name,
         family,
         weight,
-        slant: if symbolic.contains(CTFontSymbolicTraits::TraitItalic) {
-            FontSlant::Italic
-        } else {
-            FontSlant::Normal
-        },
+        slant,
         width,
         spacing: if symbolic.contains(CTFontSymbolicTraits::TraitMonoSpace) {
             100
@@ -722,6 +727,7 @@ fn candidate_from_font(font: CFRetained<CTFont>) -> Option<Candidate> {
         },
         variation_coords: realized_variations(&font),
         bold_trait: symbolic.contains(CTFontSymbolicTraits::TraitBold),
+        italic_trait: symbolic.contains(CTFontSymbolicTraits::TraitItalic),
     })
 }
 
@@ -1369,16 +1375,46 @@ fn measure_coretext_glyphs(
         .collect()
 }
 
-fn core_text_width(width: f64) -> FontWidth {
-    match width {
-        ..=-0.75 => FontWidth::UltraCondensed,
-        ..=-0.5 => FontWidth::ExtraCondensed,
-        ..=-0.25 => FontWidth::Condensed,
-        ..=-0.1 => FontWidth::SemiCondensed,
-        ..=0.1 => FontWidth::Normal,
-        ..=0.25 => FontWidth::SemiExpanded,
-        ..=0.5 => FontWidth::Expanded,
-        ..=0.75 => FontWidth::ExtraExpanded,
-        _ => FontWidth::UltraExpanded,
-    }
+/// GNU `macfont_store_descriptor_attributes` (`src/macfont.m:867-869`) maps
+/// `kCTFontSlantTrait` onto its slant scale through (0, 100) and (0.1, 200),
+/// and `font_style_to_value` (`src/font.c:441-467`) then snaps the number to
+/// the nearest `font-slant-table` entry, a tie going to the lower one. A face
+/// leaning less than about 9 degrees is therefore a normal one, which is how
+/// GNU tells a family's Oblique from its Italic.
+pub(super) fn core_text_slant(slant: f64) -> FontSlant {
+    let numeric = (100.0 + slant * 1000.0).round();
+    [
+        FontSlant::ReverseOblique,
+        FontSlant::ReverseItalic,
+        FontSlant::Normal,
+        FontSlant::Italic,
+        FontSlant::Oblique,
+    ]
+    .into_iter()
+    .min_by(|left, right| {
+        let distance = |entry: &FontSlant| (f64::from(entry.gnu_numeric()) - numeric).abs();
+        distance(left)
+            .total_cmp(&distance(right))
+            .then(left.gnu_numeric().cmp(&right.gnu_numeric()))
+    })
+    .unwrap_or(FontSlant::Normal)
+}
+
+/// GNU `macfont_store_descriptor_attributes` (`src/macfont.m:880-891`) puts
+/// `kCTFontWidthTrait` on its width scale in steps of 0.1, interpolating in
+/// between; `font_style_to_value` then snaps to the nearest entry.
+pub(super) fn core_text_width(width: f64) -> FontWidth {
+    [
+        (-0.35, FontWidth::UltraCondensed),
+        (-0.25, FontWidth::ExtraCondensed),
+        (-0.15, FontWidth::Condensed),
+        (-0.05, FontWidth::SemiCondensed),
+        (0.05, FontWidth::Normal),
+        (0.15, FontWidth::SemiExpanded),
+        (0.25, FontWidth::Expanded),
+        (0.35, FontWidth::ExtraExpanded),
+    ]
+    .into_iter()
+    .find(|(limit, _)| width <= *limit)
+    .map_or(FontWidth::UltraExpanded, |(_, width)| width)
 }
