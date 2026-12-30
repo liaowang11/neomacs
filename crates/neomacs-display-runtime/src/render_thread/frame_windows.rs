@@ -5403,14 +5403,8 @@ impl GuiFrameWindowManager {
                         .copied()
                         .find(|f| f.has_srgb_suffix())
                         .unwrap_or(caps.formats[0]);
-                    let alpha_mode = if caps
-                        .alpha_modes
-                        .contains(&wgpu::CompositeAlphaMode::PreMultiplied)
-                    {
-                        wgpu::CompositeAlphaMode::PreMultiplied
-                    } else {
-                        caps.alpha_modes[0]
-                    };
+                    let alpha_mode =
+                        crate::presentation::pacing::composite_alpha_mode(&caps.alpha_modes);
                     let config = wgpu::SurfaceConfiguration {
                         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                         format,
@@ -6169,14 +6163,7 @@ impl GuiFrameWindowManager {
                 .copied()
                 .find(|f| f.has_srgb_suffix())
                 .unwrap_or(caps.formats[0]);
-            let alpha_mode = if caps
-                .alpha_modes
-                .contains(&wgpu::CompositeAlphaMode::PreMultiplied)
-            {
-                wgpu::CompositeAlphaMode::PreMultiplied
-            } else {
-                caps.alpha_modes[0]
-            };
+            let alpha_mode = crate::presentation::pacing::composite_alpha_mode(&caps.alpha_modes);
             let config = wgpu::SurfaceConfiguration {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 format,

@@ -161,14 +161,7 @@ impl RenderApp {
         let caps = surface.get_capabilities(&adapter);
         let format = pipelines.surface_format();
 
-        let alpha_mode = if caps
-            .alpha_modes
-            .contains(&wgpu::CompositeAlphaMode::PreMultiplied)
-        {
-            wgpu::CompositeAlphaMode::PreMultiplied
-        } else {
-            caps.alpha_modes[0]
-        };
+        let alpha_mode = crate::presentation::pacing::composite_alpha_mode(&caps.alpha_modes);
         let surface_usage = surface_readback::surface_usage_for_debug_readback(
             caps.usages,
             &mut self.debug_first_frame_readback_pending,
