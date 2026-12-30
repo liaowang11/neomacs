@@ -1142,36 +1142,6 @@ fn treesit_parser_set_included_ranges_rejects_out_of_range_endpoint() {
 }
 
 #[test]
-fn treesit_node_position_apis_reject_markers_like_gnu() {
-    let (mut eval, parser) = eval_with_json_parser("{}");
-    let root =
-        builtin_treesit_parser_root_node(&mut eval, &[parser]).expect("root node for json parser");
-    let buffer_id = eval
-        .edit
-        .buffers
-        .current_buffer_id()
-        .expect("current buffer");
-    let marker = neovm_edit::emacs_core::marker::make_registered_buffer_marker(
-        &mut eval.edit.buffers,
-        buffer_id,
-        LispCharPos1::new(1),
-        false,
-    );
-
-    let sig = expect_signal(
-        builtin_treesit_node_first_child_for_pos(&mut eval, &[root, marker]),
-        "wrong-type-argument",
-    );
-    assert_eq!(sig.data, vec![Value::symbol("integerp"), marker]);
-
-    let sig = expect_signal(
-        builtin_treesit_node_descendant_for_range(&mut eval, &[root, marker, Value::fixnum(2)]),
-        "wrong-type-argument",
-    );
-    assert_eq!(sig.data, vec![Value::symbol("integerp"), marker]);
-}
-
-#[test]
 fn treesit_linecol_at_accepts_markers_like_gnu() {
     let (mut eval, _parser) = eval_with_json_parser("{}");
     let buffer_id = eval
@@ -3091,4 +3061,40 @@ fn indirect_buffer_edits_propagate_incrementally_and_child_kill_preserves_base_p
     let killed_list = builtin_treesit_parser_list(&mut eval, &[Value::make_buffer(ind_id)])
         .expect("killed indirect buffer parser list");
     assert_eq!(killed_list, Value::NIL);
+}
+
+/// GNU `treesit_check_position` (`src/treesit.c:2927-2932`) reads POS with
+/// `fix_position`, so every position argument takes a marker as well as an
+/// integer.
+#[test]
+fn treesit_position_arguments_accept_markers() {
+    let (mut eval, parser, root) = rooted_json_parser_and_root("[1, 22, 333]");
+    eval.set_variable("neo-test-parser", parser);
+    eval.set_variable("neo-test-root", root);
+    let result = eval
+        .eval_str(
+            r#"(let ((from (copy-marker 5)) (to (copy-marker 7))
+                    (text (lambda (node) (list (treesit-node-start node) (treesit-node-end node)))))
+                (list
+                 (equal (mapcar (lambda (c) (funcall text (cdr c)))
+                                (treesit-query-capture neo-test-root '((number) @n) from to))
+                        '((5 7)))
+                 (equal (funcall text (treesit-node-descendant-for-range neo-test-root from to))
+                        '(5 7))
+                 (equal (funcall text (treesit-node-first-child-for-pos
+                                       (treesit-node-child neo-test-root 0) from t))
+                        '(5 7))
+                 (equal (treesit--linecol-at from) (treesit--linecol-at 5))
+                 (condition-case e (treesit-node-descendant-for-range neo-test-root 'a 7)
+                   (error e))
+                 (condition-case e (treesit-node-first-child-for-pos neo-test-root (copy-marker 13) t)
+                   (error e))
+                 (condition-case e (treesit-node-first-child-for-pos neo-test-root (make-marker) t)
+                   (error e))))"#,
+        )
+        .expect("marker positions");
+    assert_eq!(
+        crate::emacs_core::print::print_value(&result),
+        "(t t t t (wrong-type-argument integer-or-marker-p a) nil (error \"Marker does not point anywhere\"))"
+    );
 }

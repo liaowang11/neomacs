@@ -10,8 +10,10 @@ use tree_sitter::{
 };
 use tree_sitter_language::LanguageFn;
 
-use neovm_edit::buffer::{Buffer, BufferId, EmacsBytePos, EmacsByteRange, LispCharPos1};
-use neovm_edit::emacs_core::buffer::expect_buffer_id;
+use neovm_edit::buffer::{
+    Buffer, BufferId, BufferManager, EmacsBytePos, EmacsByteRange, LispCharPos1,
+};
+use neovm_edit::emacs_core::buffer::{expect_buffer_id, expect_integer_or_marker_in_buffers};
 use neovm_text::emacs_core::treesit::{
     self as runtime, NODE_SLOT_PARSER, PARSER_SLOT_EMBED_LEVEL, PARSER_SLOT_LANGUAGE,
     PARSER_SLOT_NOTIFIERS, PARSER_SLOT_TAG, ParserFreshness, ParserInputRevision,
@@ -807,8 +809,15 @@ fn make_node_value_for_parser(
     runtime::make_node_value(id, parser_value, reparse_epoch)
 }
 
-fn treesit_check_position(buf: &Buffer, value: Value) -> Result<i64, Flow> {
-    let pos = expect_int(&value)?;
+/// GNU `treesit_check_position` (`src/treesit.c:2927-2932`): `fix_position`
+/// takes an integer or a marker, and only then is the position checked against
+/// the accessible part of `buf`.
+fn treesit_check_position(
+    buffers: &BufferManager,
+    buf: &Buffer,
+    value: Value,
+) -> Result<i64, Flow> {
+    let pos = expect_integer_or_marker_in_buffers(buffers, &value)?;
     let accessible_chars = buf.accessible_char_region();
     let min = accessible_chars.start_lisp().as_i64();
     let max = accessible_chars.end_lisp().as_i64();
@@ -824,8 +833,12 @@ fn lisp_pos_to_relative_byte(buf: &Buffer, pos: i64) -> usize {
         .get()
 }
 
-fn treesit_position_to_relative_byte(buf: &Buffer, value: Value) -> Result<usize, Flow> {
-    let pos = treesit_check_position(buf, value)?;
+fn treesit_position_to_relative_byte(
+    buffers: &BufferManager,
+    buf: &Buffer,
+    value: Value,
+) -> Result<usize, Flow> {
+    let pos = treesit_check_position(buffers, buf, value)?;
     Ok(lisp_pos_to_relative_byte(buf, pos))
 }
 
@@ -1260,6 +1273,7 @@ fn treesit_linecol_of_pos(
 }
 
 fn query_range_bytes(
+    buffers: &BufferManager,
     buf: &Buffer,
     args: &[Value],
     beg_index: usize,
@@ -1274,8 +1288,8 @@ fn query_range_bytes(
     if beg.is_nil() || end.is_nil() {
         return Ok(None);
     }
-    let start = treesit_position_to_relative_byte(buf, beg)?;
-    let finish = treesit_position_to_relative_byte(buf, end)?;
+    let start = treesit_position_to_relative_byte(buffers, buf, beg)?;
+    let finish = treesit_position_to_relative_byte(buffers, buf, end)?;
     Ok(Some(start..finish))
 }
 
@@ -2836,8 +2850,8 @@ pub fn builtin_treesit_node_descendant_for_range(
         .buffers
         .get(parser.orig_buffer_id())
         .ok_or_else(|| node_buffer_killed_error(args[0]))?;
-    let start_byte = treesit_position_to_relative_byte(buf, args[1])?;
-    let end_byte = treesit_position_to_relative_byte(buf, args[2])?;
+    let start_byte = treesit_position_to_relative_byte(&eval.edit.buffers, buf, args[1])?;
+    let end_byte = treesit_position_to_relative_byte(&eval.edit.buffers, buf, args[2])?;
     let named = args.get(3).is_some_and(|value| !value.is_nil());
     let node = unsafe { tree_sitter::Node::from_raw(handle.raw) };
     let descendant = if named {
@@ -2932,7 +2946,7 @@ pub fn builtin_treesit_node_first_child_for_pos(
         .buffers
         .get(parser.orig_buffer_id())
         .ok_or_else(|| node_buffer_killed_error(args[0]))?;
-    let byte = treesit_position_to_relative_byte(buf, args[1])?;
+    let byte = treesit_position_to_relative_byte(&eval.edit.buffers, buf, args[1])?;
     let named = args.get(2).is_some_and(|value| !value.is_nil());
     let node = unsafe { tree_sitter::Node::from_raw(handle.raw) };
     let child = if named {
@@ -3901,7 +3915,7 @@ pub fn builtin_treesit_query_capture(
                     vec![Value::string("Parser buffer has been killed")],
                 )
             })?;
-        query_range_bytes(buf, &args, 2, 3)?
+        query_range_bytes(&eval.edit.buffers, buf, &args, 2, 3)?
     };
     if byte_range
         .as_ref()
