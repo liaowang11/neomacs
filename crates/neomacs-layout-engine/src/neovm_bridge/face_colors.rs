@@ -94,9 +94,32 @@ impl FaceColorAttributes {
         self
     }
 
-    /// Only the terminal callback boundary may default a failed explicit
-    /// source channel. Pure composition and GUI rendering retain their own
-    /// ordinary inheritance policy.
+    /// Merge FACE for a window-system frame whose default colors are FRAME's.
+    ///
+    /// A color string that names no color ("unspecified-bg" included) replaces
+    /// the inherited one and is loaded as a frame default (`load_color2`,
+    /// src/xfaces.c:1357-1430).
+    pub(super) fn merge_gui(self, face: &NeoFace, frame: Self) -> Self {
+        let mut attributes = self.merge(face);
+        let frame_default = TerminalFaceColor::FrameDefault {
+            foreground: frame.foreground.pixel_in(FaceColorSlot::Foreground),
+            background: frame.background.pixel_in(FaceColorSlot::Background),
+        };
+        let specifications = &face.color_specifications;
+        if face.foreground.is_none() && specifications.foreground.is_some() {
+            attributes.foreground = frame_default;
+        }
+        if face.background.is_none() && specifications.background.is_some() {
+            attributes.background = frame_default;
+        }
+        if face.distant_foreground.is_none() && specifications.distant_foreground.is_some() {
+            attributes.distant_foreground = Some(frame_default);
+        }
+        attributes
+    }
+
+    /// Default a failed explicit source channel for the terminal callback
+    /// boundary; [`Self::merge_gui`] is the window-system counterpart.
     pub(super) fn merge_terminal_realization(self, face: &NeoFace) -> Self {
         let mut attributes = self.merge(face);
         if face.foreground.is_none() && face.color_specifications.foreground.is_some() {
@@ -109,9 +132,9 @@ impl FaceColorAttributes {
                 },
                 fallback_pixel: match face.color_specifications.foreground.as_deref() {
                     Some(neovm_core::face::SpecifiedColor::FrameBackground) => {
-                        attributes.background.pixel()
+                        attributes.background.pixel_in(FaceColorSlot::Background)
                     }
-                    _ => attributes.foreground.pixel(),
+                    _ => attributes.foreground.pixel_in(FaceColorSlot::Foreground),
                 },
             };
         }
@@ -125,9 +148,9 @@ impl FaceColorAttributes {
                 },
                 fallback_pixel: match face.color_specifications.background.as_deref() {
                     Some(neovm_core::face::SpecifiedColor::FrameForeground) => {
-                        attributes.foreground.pixel()
+                        attributes.foreground.pixel_in(FaceColorSlot::Foreground)
                     }
-                    _ => attributes.background.pixel(),
+                    _ => attributes.background.pixel_in(FaceColorSlot::Background),
                 },
             };
         }
@@ -146,7 +169,8 @@ impl FaceColorAttributes {
             TerminalFaceColor::Concrete {
                 terminal: Some(tc), ..
             } => TerminalPixel::Color(tc),
-            TerminalFaceColor::Concrete { terminal: None, .. } => own,
+            TerminalFaceColor::Concrete { terminal: None, .. }
+            | TerminalFaceColor::FrameDefault { .. } => own,
             TerminalFaceColor::TerminalDefault {
                 slot: FaceColorSlot::Foreground,
                 ..
@@ -241,9 +265,11 @@ impl FaceColorAttributes {
             && let Some(distant) = self.distant_foreground
         {
             let use_distant = match distant_policy {
-                GuiDistantPolicy::Threshold(threshold) => {
-                    colors_close(foreground.pixel(), background.pixel(), threshold)
-                }
+                GuiDistantPolicy::Threshold(threshold) => colors_close(
+                    foreground.pixel_in(FaceColorSlot::Foreground),
+                    background.pixel_in(FaceColorSlot::Background),
+                    threshold,
+                ),
                 GuiDistantPolicy::Cached(cached) => cached,
             };
             gui_distant_applied = Some(use_distant);
@@ -314,6 +340,10 @@ enum TerminalFaceColor {
         slot: FaceColorSlot,
         fallback_pixel: u32,
     },
+    /// A window-system color that could not be loaded. GNU picks the frame's
+    /// foreground or background by the slot being loaded, after inverse-video
+    /// has swapped the attributes, and not by the name.
+    FrameDefault { foreground: u32, background: u32 },
 }
 
 impl TerminalFaceColor {
@@ -347,7 +377,9 @@ impl TerminalFaceColor {
             // That fallback is a frame pixel, not a `tty-color-desc` answer, so
             // it carries no terminal colour: GNU's `FACE_TTY_DEFAULT_COLOR`,
             // which `turn_on_face` emits nothing for.
-            Self::TerminalDefault { fallback_pixel, .. } => (fallback_pixel, None, false),
+            Self::TerminalDefault { .. } | Self::FrameDefault { .. } => {
+                (self.pixel_in(destination), None, false)
+            }
         }
     }
 }
@@ -360,10 +392,17 @@ impl TerminalFaceColor {
         }
     }
 
-    fn pixel(self) -> u32 {
+    fn pixel_in(self, destination: FaceColorSlot) -> u32 {
         match self {
             Self::Concrete { pixel, .. } => pixel,
             Self::TerminalDefault { fallback_pixel, .. } => fallback_pixel,
+            Self::FrameDefault {
+                foreground,
+                background,
+            } => match destination {
+                FaceColorSlot::Foreground => foreground,
+                FaceColorSlot::Background => background,
+            },
         }
     }
 }

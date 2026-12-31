@@ -675,6 +675,21 @@ pub fn merged_color_specification(
     }
 }
 
+/// Merge one realized color. A specification that realized to no color still
+/// replaces the inherited one, as GNU's merged lface keeps the string that
+/// `load_color` later fails to load (src/xfaces.c:1357-1430).
+fn merged_color(
+    base: Option<Color>,
+    overlay: Option<Color>,
+    overlay_specification: &Option<std::sync::Arc<SpecifiedColor>>,
+) -> Option<Color> {
+    if overlay_specification.is_some() {
+        overlay
+    } else {
+        overlay.or(base)
+    }
+}
+
 /// A face definition. Fields are `Option` to support partial specification
 /// (inheriting unset attributes from the default face).
 ///
@@ -1104,8 +1119,16 @@ impl Face {
                     }
                 },
             },
-            foreground: overlay.foreground.or(self.foreground),
-            background: overlay.background.or(self.background),
+            foreground: merged_color(
+                self.foreground,
+                overlay.foreground,
+                &overlay.color_specifications.foreground,
+            ),
+            background: merged_color(
+                self.background,
+                overlay.background,
+                &overlay.color_specifications.background,
+            ),
             family: overlay.family.or(self.family),
             height: merge_face_height(overlay.height.as_ref(), self.height.as_ref()),
             weight: overlay.weight.or(self.weight),
@@ -1122,7 +1145,11 @@ impl Face {
             doc: overlay.doc.or(self.doc),
             overline_color: overlay.overline_color.or(self.overline_color),
             strike_through_color: overlay.strike_through_color.or(self.strike_through_color),
-            distant_foreground: overlay.distant_foreground.or(self.distant_foreground),
+            distant_foreground: merged_color(
+                self.distant_foreground,
+                overlay.distant_foreground,
+                &overlay.color_specifications.distant_foreground,
+            ),
             foundry: overlay.foundry.or(self.foundry),
             fontset: overlay.fontset.or(self.fontset),
             width: overlay.width.or(self.width),

@@ -4768,6 +4768,56 @@ fn face_resolver_honors_overlay_window_property() {
     assert_eq!(bg_at(&resolver), HL_BG, "None window id is unrestricted");
 }
 
+/// GNU `load_color2` (src/xfaces.c:1357-1430) falls back to the frame's color
+/// for the slot being loaded, never to the inherited color and never by name.
+#[test]
+fn a_gui_color_that_cannot_be_loaded_becomes_the_frame_default_of_its_slot() {
+    const FRAME: (u32, u32) = (0xEEEEEE, 0x111111);
+    let _eval = neovm_core::emacs_core::eval_hook_installers::new_context();
+    let mut table = FaceTable::new();
+    let mut parent = NeoFace::new("parent");
+    parent.foreground = Some(NeoColor::rgb(0x49, 0xBA, 0xFF));
+    parent.background = Some(NeoColor::rgb(0x49, 0xBA, 0xFF));
+    table.define("parent", parent);
+    let unloadable = |spec: &str| {
+        Some(std::sync::Arc::new(
+            neovm_core::face::SpecifiedColor::parse(spec),
+        ))
+    };
+    for spec in ["unspecified-fg", "unspecified-bg", "no-such-color"] {
+        for (channel, inverse) in [("fg", false), ("bg", false), ("fg", true), ("bg", true)] {
+            let name = format!("{channel}-{spec}-{inverse}");
+            let mut face = NeoFace::new(&name);
+            face.inherit = Some(Value::symbol("parent"));
+            face.inverse_video = inverse.then_some(true);
+            match channel {
+                "fg" => face.color_specifications.foreground = unloadable(spec),
+                _ => face.color_specifications.background = unloadable(spec),
+            }
+            table.define(&name, face);
+        }
+    }
+    let resolver = FaceResolver::new(&table, FRAME.0, FRAME.1, 14.0, Some("neo".into()));
+    let parent = resolver.resolve_named_face("parent");
+    for spec in ["unspecified-fg", "unspecified-bg", "no-such-color"] {
+        for (channel, inverse, expected) in [
+            ("fg", false, (FRAME.0, 0x49BAFF)),
+            ("bg", false, (0x49BAFF, FRAME.1)),
+            // Inverse video moves the failing name to the other slot first.
+            ("fg", true, (0x49BAFF, FRAME.1)),
+            ("bg", true, (FRAME.0, 0x49BAFF)),
+        ] {
+            let name = format!("{channel}-{spec}-{inverse}");
+            let face = resolver.resolve_named_face(&name);
+            assert_eq!((face.fg, face.bg), expected, "{name}");
+            let over = resolver
+                .resolve_face_value_over(&parent, &intern_value(&name))
+                .unwrap();
+            assert_eq!((over.fg, over.bg), expected, "{name} over another face");
+        }
+    }
+}
+
 #[test]
 fn inverse_merge_preserves_original_color_before_distant_substitution() {
     let _eval = neovm_core::emacs_core::eval_hook_installers::new_context();

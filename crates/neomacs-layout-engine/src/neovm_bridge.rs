@@ -8551,6 +8551,15 @@ impl FaceResolver {
         }
     }
 
+    fn merge_face_colors(&self, base: &ResolvedFace, face: &NeoFace) -> FaceColorAttributes {
+        let attributes = FaceColorAttributes::from_base(base);
+        if self.is_window_system() {
+            attributes.merge_gui(face, FaceColorAttributes::from_base(&self.default_face))
+        } else {
+            attributes.merge(face)
+        }
+    }
+
     fn apply_specified_face_over(
         &self,
         base: &ResolvedFace,
@@ -8559,8 +8568,7 @@ impl FaceResolver {
     ) -> ResolvedFace {
         let mut rf = base.clone();
         rf.retain_source_over(self, base, face, face_identity);
-        FaceColorAttributes::from_base(base)
-            .merge(face)
+        self.merge_face_colors(base, face)
             .realize(self.near_same_color_threshold)
             .install(&mut rf);
         rf.sync_defaulted_decoration_colors();
@@ -9897,8 +9905,7 @@ impl FaceResolver {
             }
         }
 
-        FaceColorAttributes::from_base(&self.default_face)
-            .merge(face)
+        self.merge_face_colors(&self.default_face, face)
             .realize(self.near_same_color_threshold)
             .install(&mut rf);
         rf.sync_defaulted_decoration_colors();
