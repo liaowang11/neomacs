@@ -2240,3 +2240,84 @@ fn routed_row_keeps_tall_glyph_metrics_when_newline_returns_to_default_face() {
         glyph_height
     );
 }
+
+/// A string that draws only in the fringe, or draws nothing, produces no
+/// glyph. GNU then gives an otherwise empty line the default line height
+/// (Flycheck marks an error in an empty buffer this way).
+#[test]
+fn glyphless_strings_keep_the_default_height_of_an_empty_line() {
+    let glyphless = [
+        "'(right-fringe right-triangle error)",
+        "'(left-fringe right-triangle error)",
+        "\"\"",
+    ];
+    // Each case is buffer text, the position of its empty line, and the row
+    // that shows it.
+    for (text, position, row) in [("", 1, 0), ("abc\n", 5, 1), ("abc\n\ndef\n", 5, 1)] {
+        let layout = |install: &str| {
+            let (mut eval, frame, _buffer, window) = incr_editing_frame(text, 800, 240);
+            realize_test_gui_frame(&mut eval, frame);
+            eval.eval_str(&format!("(set-window-point (selected-window) {position})"))
+                .unwrap();
+            eval.eval_str(install).unwrap();
+            let mut engine = crate::font::metrics::test_catalog::layout_engine();
+            crate::font::metrics::test_catalog::enable_metrics(&mut engine);
+            let FrameLayoutAttempt::Prepared(output) =
+                engine.redisplay_frame_attempt(&mut eval, frame)
+            else {
+                panic!("fringe marker frame should prepare");
+            };
+            output
+                .window_matrices
+                .iter()
+                .find(|entry| entry.window_id.get() == window.0 as i64)
+                .unwrap()
+                .matrix
+                .rows
+                .iter()
+                .filter(|row| row.enabled)
+                .map(|row| (row.pixel_y, row.height_px, row.ascent_px))
+                .collect::<Vec<_>>()
+        };
+        let plain = layout("nil");
+        assert!(plain[row].1 > 1.0, "empty line needs a height: {plain:?}");
+        for display in glyphless {
+            for property in ["before-string", "after-string"] {
+                assert_eq!(
+                    layout(&format!(
+                        "(overlay-put (make-overlay {position} {position}) '{property}
+                           (propertize \"!\" 'display {display}))"
+                    )),
+                    plain,
+                    "{property} {display} in {text:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The same holds when the glyphless display property covers buffer text.
+#[test]
+fn glyphless_buffer_text_keeps_the_default_line_height() {
+    for display in ["'(right-fringe right-triangle error)", "\"\""] {
+        let (mut eval, frame, _buffer, window) = incr_editing_frame("abc\n!", 800, 240);
+        realize_test_gui_frame(&mut eval, frame);
+        eval.eval_str(&format!("(put-text-property 5 6 'display {display})"))
+            .unwrap();
+        let mut engine = crate::font::metrics::test_catalog::layout_engine();
+        crate::font::metrics::test_catalog::enable_metrics(&mut engine);
+        let FrameLayoutAttempt::Prepared(output) = engine.redisplay_frame_attempt(&mut eval, frame)
+        else {
+            panic!("fringe marker frame should prepare");
+        };
+        let rows = &output
+            .window_matrices
+            .iter()
+            .find(|entry| entry.window_id.get() == window.0 as i64)
+            .unwrap()
+            .matrix
+            .rows;
+        assert_eq!(rows[1].height_px, rows[0].height_px, "{display}");
+        assert_eq!(rows[1].ascent_px, rows[0].ascent_px, "{display}");
+    }
+}

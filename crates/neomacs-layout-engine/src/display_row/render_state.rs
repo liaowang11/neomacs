@@ -514,7 +514,11 @@ impl CurrentTextRowRenderOutcome {
                 if row_break.line_height != DisplayLineHeightPolicy::Default
         ) {
             geometry.replace_current_row_metrics(self.row_height_px, self.row_ascent_px);
-        } else {
+        } else if self.row_height_px > 0.0 || !self.source_slots.is_empty() {
+            // A string that draws only in the fringe, or draws nothing, leaves
+            // a row without glyphs at height zero. GNU gives such a line the
+            // default height, so the default seed must survive. A zero-height
+            // space does produce a slot and keeps its height.
             geometry.include_glyph_vertical_metrics(self.row_height_px, self.row_ascent_px);
         }
     }
