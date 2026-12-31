@@ -931,3 +931,66 @@ fn a_mouse_menu_adds_only_the_chosen_path_to_the_command_keys() {
         format!("({path} {path} {path} {path})")
     );
 }
+
+/// GNU `read_key_sequence` follows a menu choice from the map that the menu
+/// showed (`current_binding`), so `context-menu-mode`'s `:filter` does not run
+/// again with the chosen item as `last-input-event`. The command is the one
+/// built for the click.
+#[test]
+fn a_mouse_menu_runs_the_choice_from_the_menu_it_showed() {
+    for (item_depth, row) in [("nested", 1), ("flat", 0)] {
+        let mut eval = crate::test_utils::runtime_startup_context();
+        let frame = crate::emacs_core::window_cmds::ensure_selected_frame_id(&mut eval);
+        eval.frame_manager_mut()
+            .get_mut(frame)
+            .expect("selected frame")
+            .set_window_system(Some(Value::symbol(gui_window_system_symbol())));
+        let tx = crate::host_input::HostInputPublisher::install(&mut eval);
+        eval.set_display_host(Box::new(RecordingPopupHost::default()));
+        eval.set_variable("noninteractive", Value::NIL);
+        tx.send(
+            neovm_eval::emacs_core::eval::keyboard::InputEvent::MenuSelection {
+                index: row,
+                token: None,
+            },
+        )
+        .unwrap();
+        eval.eval_str(&format!(
+            r#"(let ((map (make-sparse-keymap)))
+                 (defvar test-menu-builds nil)
+                 (setq test-menu-builds nil)
+                 (define-key map [down-mouse-3]
+                   (list 'menu-item "Menu" (make-sparse-keymap) :filter
+                         (lambda (_)
+                           (let ((menu (make-sparse-keymap)) (event last-input-event))
+                             (push (if (consp event) (car event) event) test-menu-builds)
+                             (let ((item (list 'item 'menu-item "Item"
+                                               (if (consp event) 'forward-char 'backward-char))))
+                               (if (eq '{item_depth} 'flat)
+                                   (define-key menu [item] (cdr item))
+                                 (define-key menu [parent]
+                                   (list 'menu-item "Parent" (list 'keymap item)))))
+                             menu))))
+                 (use-local-map map)
+                 (setq menu-prompting t)
+                 (setq unread-command-events
+                       (list (list 'down-mouse-3
+                                   (list (selected-window) 1 (cons 0 0) 0)))))"#
+        ))
+        .expect("set up the menu");
+        let (_, binding) = eval.read_key_sequence().expect("the menu's key sequence");
+        assert_eq!(
+            crate::emacs_core::print_value(&binding),
+            "forward-char",
+            "{item_depth}: the choice comes from the menu built for the click"
+        );
+        let builds = eval
+            .eval_str("(delq 'down-mouse-3 test-menu-builds)")
+            .unwrap();
+        assert!(
+            builds.is_nil(),
+            "{item_depth}: the menu was built again for {}",
+            crate::emacs_core::print_value(&builds)
+        );
+    }
+}

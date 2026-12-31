@@ -6497,6 +6497,55 @@ impl crate::emacs_core::eval::Context {
         &mut self,
         options: ReadKeySequenceOptions,
     ) -> Result<KeySequenceReadOutcome, neovm_value::error::Flow> {
+        let roots = self.save_specpdl_roots();
+        let menu_map_root = self.push_specpdl_root_slot(Value::NIL);
+        let outcome = self.read_key_sequence_keeping_menu(options, &menu_map_root);
+        self.restore_specpdl_roots(roots);
+        outcome
+    }
+
+    /// Look up an event chosen from a mouse menu in MENU_MAP, the map that the
+    /// menu showed. GNU `read_key_sequence` goes on from `current_binding`
+    /// (`follow_key`, keyboard.c) and does not look up the keys before it
+    /// again. A menu's `:filter`, such as that of `context-menu-mode`, would
+    /// otherwise build another menu, with the chosen item as
+    /// `last-input-event` in place of the click.
+    fn resolve_menu_choice(
+        &mut self,
+        menu_map: Value,
+        choice: Value,
+        position: Option<&Value>,
+    ) -> Result<super::keymap_lookup::ActiveKeyBindingResolution, neovm_value::error::Flow> {
+        use super::keymap_lookup::{
+            ActiveKeyBindingResolution, OverridingMapPolicy, current_active_maps_for_position,
+            key_binding_apply_remap_in_active_maps, lookup_key_in_obarray_runtime,
+        };
+        let lookup = lookup_key_in_obarray_runtime(self, menu_map, &[choice], true)?;
+        if lookup.is_nil() {
+            return Ok(ActiveKeyBindingResolution {
+                lookup,
+                binding: Value::NIL,
+            });
+        }
+        let active_maps =
+            current_active_maps_for_position(self, OverridingMapPolicy::Obey, position)?;
+        let roots = self.save_specpdl_roots();
+        for value in active_maps.iter().chain([&lookup]) {
+            self.push_specpdl_root(*value);
+        }
+        let binding = key_binding_apply_remap_in_active_maps(self, &active_maps, lookup, false);
+        self.restore_specpdl_roots(roots);
+        Ok(ActiveKeyBindingResolution {
+            lookup,
+            binding: binding?,
+        })
+    }
+
+    fn read_key_sequence_keeping_menu(
+        &mut self,
+        options: ReadKeySequenceOptions,
+        menu_map_root: &super::SpecpdlRootSlot,
+    ) -> Result<KeySequenceReadOutcome, neovm_value::error::Flow> {
         use super::keymap_lookup::resolve_active_key_binding;
         use crate::emacs_core::eval::keymap_lookup::{
             DefaultBindingMode, resolve_prefix_keymap_binding_in_obarray,
@@ -6528,6 +6577,8 @@ impl crate::emacs_core::eval::Context {
         let mut delayed_selection_event: Option<Value> = None;
         let mut saved_current_buffer: Option<neovm_edit::buffer::BufferId> = None;
         let mut replay_current_sequence = false;
+        // The map of the prefix read so far, also in `menu_map_root`.
+        let mut menu_map: Option<Value> = None;
 
         loop {
             if replay_current_sequence {
@@ -6749,13 +6800,23 @@ impl crate::emacs_core::eval::Context {
 
             let lookup_position =
                 Self::key_sequence_lookup_position(&translated_events, self.symbol_mode());
-            let pre_function_key_resolution = match resolve_active_key_binding(
-                self,
-                &translated_events,
-                DefaultBindingMode::Accept,
-                false,
-                lookup_position.as_ref(),
-            ) {
+            let menu_choice = translated_keys
+                .last()
+                .filter(|key| key.origin == KeyEventOrigin::MenuSelection)
+                .map(|key| key.event);
+            let pre_function_key_resolution = match menu_map.take().zip(menu_choice) {
+                Some((map, choice)) => {
+                    self.resolve_menu_choice(map, choice, lookup_position.as_ref())
+                }
+                None => resolve_active_key_binding(
+                    self,
+                    &translated_events,
+                    DefaultBindingMode::Accept,
+                    false,
+                    lookup_position.as_ref(),
+                ),
+            };
+            let pre_function_key_resolution = match pre_function_key_resolution {
                 Ok(resolved) => resolved,
                 Err(err) => {
                     self.restore_delayed_selection_event(&mut delayed_selection_event);
@@ -7006,6 +7067,8 @@ impl crate::emacs_core::eval::Context {
             );
 
             if let Some(prefix_keymap) = prefix_keymap {
+                self.set_specpdl_root_slot(menu_map_root, prefix_keymap);
+                menu_map = Some(prefix_keymap);
                 // The read that produces the next event of this sequence is
                 // GNU `read_char (commandflag, current_binding,
                 // last_nonmenu_event, ...)` (keyboard.c:11221-11224), and its
