@@ -3521,8 +3521,19 @@ impl RetainedWindowMatrix {
             .iter()
             .take_while(|(_, row)| row_pointers_stable(row))
             .count();
-        let first_dirty = first_dirty_by_charpos.min(stable_prefix);
+        let mut first_dirty = first_dirty_by_charpos.min(stable_prefix);
         let pointer_shrunk_prefix = first_dirty < first_dirty_by_charpos;
+        // The walk restarts from a buffer position alone. A row that follows
+        // a newline inside a display or overlay string starts in the middle
+        // of that string, and its buffer position is the string's anchor:
+        // restarting there would draw the whole string again below the rows
+        // it already has. GNU can restart inside a string because `row->end`
+        // keeps `overlay_string_index` and `string_pos` for
+        // `init_from_display_pos`; here, restart at the row where the string's
+        // line begins.
+        while first_dirty > 0 && body[first_dirty - 1].1.ends_in_newline_from_string {
+            first_dirty -= 1;
+        }
         let mut reused_rows = Vec::with_capacity(first_dirty);
         let mut above_indices: rustc_hash::FxHashSet<i64> =
             rustc_hash::FxHashSet::with_capacity_and_hasher(first_dirty, Default::default());

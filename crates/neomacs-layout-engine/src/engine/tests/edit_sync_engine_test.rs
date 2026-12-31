@@ -954,3 +954,132 @@ fn early_sync_fontifier_changing_successor_face_restarts_with_expanded_damage() 
         );
     }
 }
+
+/// A row that begins after a newline inside an overlay or display string
+/// starts at the string's own buffer position. Restarting an edit walk there
+/// draws the string again, so every keystroke pushed the text one row down.
+/// GNU restarts inside the string (`init_to_row_end`, xdisp.c, keeps the
+/// string index); here the walk must restart above the string instead.
+#[test]
+fn edits_below_a_string_newline_draw_the_string_once() {
+    let cases = [
+        (
+            "after-string at the buffer start",
+            "Draft",
+            "(1 1 after-string \"\\n\")",
+            5,
+        ),
+        (
+            "before-string at the buffer start",
+            "Draft",
+            "(1 1 before-string \"\\n\")",
+            5,
+        ),
+        ("two newlines", "Draft", "(1 1 after-string \"\\n\\n\")", 5),
+        (
+            "text around newlines",
+            "Draft",
+            "(1 1 after-string \"ab\\ncd\\nef\")",
+            5,
+        ),
+        (
+            "overlay on a later line",
+            "one\nDraft",
+            "(5 5 after-string \"\\n\")",
+            9,
+        ),
+        (
+            "overlay inside the line",
+            "Draft",
+            "(3 3 after-string \"\\n\")",
+            5,
+        ),
+        (
+            "before-string over text",
+            "one\nDraft\nend\n",
+            "(6 7 before-string \"a\\nb\")",
+            9,
+        ),
+        (
+            "display string",
+            "one\nDraft\nend\n",
+            "(6 7 display \"a\\nb\")",
+            9,
+        ),
+        (
+            "rows below",
+            "one\nDraft\ntwo\nend\n",
+            "(5 5 after-string \"\\n\")",
+            9,
+        ),
+    ];
+    let mut failures = Vec::new();
+    for mode in [EditSyncMode::Sync, EditSyncMode::Prove] {
+        let _guard = SyncGuard::set(mode);
+        for (name, text, overlay, point) in cases {
+            let run = std::panic::catch_unwind(|| {
+                let mut frame = SyncFrame::new(text, point);
+                frame.step(&format!(
+                    "(let ((o '{overlay}))
+                       (overlay-put (make-overlay (nth 0 o) (nth 1 o)) (nth 2 o) (nth 3 o)))"
+                ));
+                let mut edits = 0;
+                for form in [
+                    "(insert \"x\")",
+                    "(insert \"y\")",
+                    "(delete-region (1- (point)) (point))",
+                    "(insert \"\\n\")",
+                    "(delete-region (1- (point)) (point))",
+                    "(insert \"w\")",
+                ] {
+                    edits += frame.step(form).edit_windows;
+                }
+                // A string on the first row leaves no row above to reuse, and
+                // a full layout is then correct.
+                if text.starts_with("one") {
+                    assert!(edits > 0, "{name}: no edit was laid out incrementally");
+                }
+            });
+            if let Err(error) = run {
+                let error = error
+                    .downcast_ref::<String>()
+                    .and_then(|text| text.lines().next().map(str::to_owned));
+                failures.push(format!("{mode:?} {name}: {}", error.unwrap_or_default()));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The same restart rule for a scroll: the last visible row can begin inside
+/// a string.
+#[test]
+fn scrolling_over_string_newlines_draws_each_string_once() {
+    let text: String = (0..120).map(|i| format!("line {i}\n")).collect();
+    let starts: Vec<usize> = std::iter::once(1)
+        .chain(text.match_indices('\n').map(|(index, _)| index + 2))
+        .collect();
+    let mut frame = SyncFrame::new(&text, 0);
+    for start in starts
+        .iter()
+        .step_by(2)
+        .filter(|start| **start < text.len())
+    {
+        frame
+            .eval
+            .eval_str(&format!(
+                "(overlay-put (make-overlay {0} {0}) 'after-string \"\\n\")",
+                start + 2
+            ))
+            .expect("overlay");
+    }
+    let mut scrolls = 0;
+    for start in &starts[1..13] {
+        let stats = frame.step(&format!(
+            "(progn (goto-char {}) (set-window-start (selected-window) {start}))",
+            start + 30
+        ));
+        scrolls += stats.scroll_windows;
+    }
+    assert!(scrolls > 0, "no scroll was laid out incrementally");
+}
